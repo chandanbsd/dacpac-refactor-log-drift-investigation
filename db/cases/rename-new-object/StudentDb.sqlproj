@@ -7,6 +7,7 @@
     <ModelCollation>1033, CI</ModelCollation>
   </PropertyGroup>
   <ItemGroup>
+    <Build Include="../../v1/Tables/Student.sql" />
     <RefactorLog Include="StudentDb.refactorlog" />
   </ItemGroup>
 </Project>

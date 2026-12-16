@@ -1,109 +1,105 @@
 # shellcheck shell=bash
-# Shared helpers for repro.sh and cases.sh. Source this file; do not run it.
+# Common setup for repro.sh and the optional cases.sh.
+set -euo pipefail
+cd "$(dirname "${BASH_SOURCE[0]}")/.."
+db=StudentDb
 
-set -uo pipefail
+fail() { echo "ERROR: $*" >&2; exit 1; }
 
-REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-
-# ---------------------------------------------------------------- settings ---
-# Every setting can be overridden with an environment variable.
-
-# Host and port the SQL container publishes (see compose.yaml).
-SQL_HOST="${SQL_HOST:-127.0.0.1}"
-SQL_PORT="${SQL_PORT:-14333}"
-SQL_USER="${SQL_USER:-sa}"
-: "${MSSQL_SA_PASSWORD:?Set MSSQL_SA_PASSWORD (the same value you gave compose.yaml)}"
-
-# Compose service that runs the target engine: azuresql | sqlserver2022 | sqlserver2025
-SQL_SERVICE="${SQL_SERVICE:-azuresql}"
-
-# DacFx schema provider used to build the dacpacs. Pick the one that matches the target.
-#   azuresql       -> Microsoft.Data.Tools.Schema.Sql.SqlAzureV12DatabaseSchemaProvider
-#   sqlserver2022  -> Microsoft.Data.Tools.Schema.Sql.Sql160DatabaseSchemaProvider
-#   sqlserver2025  -> Microsoft.Data.Tools.Schema.Sql.Sql170DatabaseSchemaProvider
-if [[ -z "${DSP:-}" ]]; then
-  case "$SQL_SERVICE" in
-    sqlserver2022) DSP=Microsoft.Data.Tools.Schema.Sql.Sql160DatabaseSchemaProvider ;;
-    sqlserver2025) DSP=Microsoft.Data.Tools.Schema.Sql.Sql170DatabaseSchemaProvider ;;
-    *)             DSP=Microsoft.Data.Tools.Schema.Sql.SqlAzureV12DatabaseSchemaProvider ;;
+start() {
+  local service="${SQL_SERVICE:-azuresql}" image provider endpoint
+  case "$service" in
+    azuresql)
+      # Multi-architecture image index (amd64 and arm64).
+      image=azure-sql-db-server@sha256:a3591ad6a6b0e47e768de141cd211c0bef2bf0b739cec0ff21b777894d6b411a
+      provider=SqlAzureV12 ;;
+    sqlserver2022) image=server:2022-CU28-GDR1-ubuntu-22.04; provider=Sql160 ;;
+    sqlserver2025) image=server:2025-CU11-GDR1-ubuntu-24.04; provider=Sql170 ;;
+    *) fail "Unknown SQL_SERVICE: $service" ;;
   esac
-fi
+  dsp="Microsoft.Data.Tools.Schema.Sql.${provider}DatabaseSchemaProvider"
 
-# SqlPackage command. Defaults to the version pinned in dotnet-tools.json.
-read -r -a SQLPACKAGE <<<"${SQLPACKAGE:-dotnet sqlpackage}"
+  mkdir -p artifacts
+  out=$(mktemp -d "$PWD/artifacts/$service-$1-XXXXXX")
+  echo "Logs and reports: $out"
+  command -v python3 >/dev/null || fail "Python 3 is required to check the XML reports"
+  if [[ -n "${SQLPACKAGE:-}" ]]; then
+    package=("$SQLPACKAGE")
+  else
+    dotnet tool restore
+    package=(dotnet tool run sqlpackage --)
+  fi
+  dotnet --version >"$out/dotnet-version.txt"
+  "${package[@]}" /Version >"$out/sqlpackage-version.txt"
+  echo ".NET SDK $(cat "$out/dotnet-version.txt"), SqlPackage $(cat "$out/sqlpackage-version.txt")"
 
-# docker or podman. Only used to run sqlcmd inside the SQL container.
-if [[ -z "${CONTAINER_CLI:-}" ]]; then
-  if command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then CONTAINER_CLI=docker
-  elif command -v podman >/dev/null 2>&1; then CONTAINER_CLI=podman
-  else CONTAINER_CLI=docker; fi
-fi
-
-BUILD_DIR="$REPO_ROOT/artifacts/build/$SQL_SERVICE"
-
-# ------------------------------------------------------------------ output ---
-if [[ -n "${GITHUB_ACTIONS:-}" ]]; then
-  group()    { echo "::group::$*"; }
-  endgroup() { echo "::endgroup::"; }
-else
-  group()    { printf '\n\033[1m== %s\033[0m\n' "$*"; }
-  endgroup() { :; }
-fi
-note() { printf '   %s\n' "$*"; }
-
-# ----------------------------------------------------------------- helpers ---
-conn_str() { # $1 = database name
-  printf 'Server=%s,%s;Database=%s;User ID=%s;Password=%s;Encrypt=True;TrustServerCertificate=True;Connect Timeout=30' \
-    "$SQL_HOST" "$SQL_PORT" "$1" "$SQL_USER" "$MSSQL_SA_PASSWORD"
+  # Only use a fresh local container. Let the runtime allocate an unused loopback port.
+  cli=${CONTAINER_CLI:-docker}
+  if [[ -z "${CONTAINER_CLI:-}" ]] && ! docker info >/dev/null 2>&1; then cli=podman; fi
+  command -v "$cli" >/dev/null || fail "Start Docker or Podman first"
+  password="Aa1.$(openssl rand -hex 16)"
+  if [[ -n "${GITHUB_ACTIONS:-}" ]]; then echo "::add-mask::$password"; fi
+  echo "Starting $service with $cli"
+  container=$(MSSQL_SA_PASSWORD="$password" "$cli" run -d -e ACCEPT_EULA=Y \
+    -e MSSQL_SA_PASSWORD -p 127.0.0.1::1433 "mcr.microsoft.com/mssql/$image")
+  trap '"$cli" rm -fv "$container" >/dev/null' EXIT
+  endpoint=$("$cli" port "$container" 1433/tcp)
+  server="127.0.0.1,${endpoint##*:}"
+  for ((i=0; i<60; i++)); do
+    if sql master "SELECT @@VERSION;" >"$out/server-version.txt" 2>&1; then
+      head -1 "$out/server-version.txt"
+      return
+    fi
+    sleep 2
+  done
+  cat "$out/server-version.txt" >&2
+  "$cli" logs --tail 20 "$container" >&2
+  fail "SQL did not become ready"
 }
 
-# Run sqlcmd inside the SQL container. $1 = database, $2 = query.
 sql() {
-  local id
-  id="$(cd "$REPO_ROOT" && $CONTAINER_CLI compose ps -q "$SQL_SERVICE" 2>/dev/null)"
-  [[ -n "$id" ]] || { echo "SQL service '$SQL_SERVICE' is not running. Start it with: $CONTAINER_CLI compose up -d --wait $SQL_SERVICE" >&2; return 2; }
-  $CONTAINER_CLI exec "$id" /bin/bash -c '
-    for c in /opt/mssql-tools18/bin/sqlcmd /opt/mssql-tools/bin/sqlcmd; do [ -x "$c" ] && exec "$c" -S localhost -U sa -P "$MSSQL_SA_PASSWORD" -C -b -W -s " | " -d "$1" -Q "SET NOCOUNT ON; $2"; done
-    echo "sqlcmd not found in container" >&2; exit 2' _ "$1" "$2"
+  SQLCMDPASSWORD="$password" "$cli" exec -e SQLCMDPASSWORD "$container" \
+    /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -C -b -l 5 -t 120 -W -h -1 \
+    -d "$1" -Q "SET NOCOUNT ON; $2"
 }
 
-# Build one project in db/ into $BUILD_DIR/<name>/StudentDb.dacpac. $1 = path under db/.
+# Build db/<project> into a separate directory for each variant.
 build() {
-  local proj="$1" out="$BUILD_DIR/${1//\//-}"
-  dotnet build "$REPO_ROOT/db/$proj/StudentDb.sqlproj" -c Release -nologo -v quiet \
-    "-p:DSP=$DSP" "-p:BaseIntermediateOutputPath=$out/obj/" -o "$out" >"$out.build.log" 2>&1 \
-    || { cat "$out.build.log"; echo "Build of db/$proj failed" >&2; return 2; }
-  echo "$out/StudentDb.dacpac"
+  local project=$1 dest="$out/$2"
+  shift 2
+  dotnet build "db/$project/StudentDb.sqlproj" -c Release -o "$dest" \
+    "-p:DSP=$dsp" "-p:BaseIntermediateOutputPath=$dest/obj/" "$@" \
+    >"$dest.build.log" 2>&1 || { cat "$dest.build.log" >&2; fail "Build failed: $project"; }
 }
 
-# Run SqlPackage, tee output to a log file, return SqlPackage's exit code.
-# $1 = log file, rest = SqlPackage arguments.
-sqlpackage() {
-  local log="$1"; shift
-  "${SQLPACKAGE[@]}" "$@" 2>&1 | tee "$log"
-  return "${PIPESTATUS[0]}"
+# All actions for a case use the same database and save the unabridged CLI output.
+run() {
+  local log=$1
+  shift
+  "${package[@]}" "$@" \
+    "/TargetConnectionString:Server=$server;Database=$db;User ID=sa;Password=$password;Encrypt=True;TrustServerCertificate=True;Connect Timeout=30" \
+    >"$out/$log.log" 2>&1 || { local rc=$?; cat "$out/$log.log" >&2; return "$rc"; }
 }
 
-# Publish with the options that matter for this repro. $1 = log, $2 = dacpac, $3 = db, rest = extra arguments.
-# RegisterDataTierApplication and BlockWhenDriftDetected are True unless REGISTER=False or
-# BLOCK=False is set for the call. Each property is passed exactly once.
-publish() {
-  local log="$1" dac="$2" db="$3"; shift 3
-  sqlpackage "$log" /Action:Publish "/SourceFile:$dac" "/TargetConnectionString:$(conn_str "$db")" \
-    "/p:RegisterDataTierApplication=${REGISTER:-True}" "/p:BlockWhenDriftDetected=${BLOCK:-True}" "$@"
+register_v1() {
+  # Avoid intermittent login failures when SqlPackage connects to a missing database.
+  sql master "CREATE DATABASE [$db];"
+  run "$1" /Action:Publish "/SourceFile:$out/v1/StudentDb.dacpac" \
+    /p:RegisterDataTierApplication=True /p:BlockWhenDriftDetected=True
 }
 
-# Write a drift report. $1 = output xml, $2 = db. Prints the report.
-drift_report() {
-  sqlpackage "${1%.xml}.log" /Action:DriftReport "/TargetConnectionString:$(conn_str "$2")" "/OutputPath:$1" >/dev/null \
-    || { cat "${1%.xml}.log"; return 2; }
-  cat "$1"; echo
+drift() {
+  run "$1" /Action:DriftReport "/OutputPath:$out/$1.xml"
+  python3 scripts/check_report.py "$out/$1.xml" "${2:-empty}"
 }
 
-# True when a drift report XML lists no additions, removals or modifications.
-drift_report_is_empty() {
-  ! grep -q '<Object ' "$1"
+expect_drift_error() {
+  [[ $1 == 1 ]] || fail "Expected the drift error (exit 1), got Publish exit $1"
+  grep -Fq 'Error SQL0: Database has drifted from its registered data-tier application.' "$out/$2.log" \
+    || fail "Publish failed for a different reason"
 }
 
-# Print a single SqlPackage version string.
-sqlpackage_version() { "${SQLPACKAGE[@]}" /Version 2>/dev/null | tr -d '\r' | tail -1; }
+summary() {
+  echo "$*" | tee -a "$out/summary.md"
+  if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then echo "$*" >>"$GITHUB_STEP_SUMMARY"; fi
+}

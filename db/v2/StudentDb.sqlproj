@@ -7,6 +7,6 @@
     <ModelCollation>1033, CI</ModelCollation>
   </PropertyGroup>
   <ItemGroup>
-    <RefactorLog Include="StudentDb.refactorlog" />
+    <RefactorLog Include="StudentDb.refactorlog" Condition="'$(SkipRefactorLog)' != 'true'" />
   </ItemGroup>
 </Project>
