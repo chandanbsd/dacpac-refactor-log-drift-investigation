@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "isRoot": true,
+  "tools": {
+    "microsoft.sqlpackage": {
+      "version": "170.6.60",
+      "commands": [
+        "sqlpackage"
+      ],
+      "rollForward": false
+    }
+  }
+}

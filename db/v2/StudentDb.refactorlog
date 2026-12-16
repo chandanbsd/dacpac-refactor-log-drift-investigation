@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Operations Version="1.0" xmlns="http://schemas.microsoft.com/sqlserver/dac/Serialization/2012/02">
+  <Operation Name="Rename Refactor" Key="3f6d2a4e-8b1c-4e7a-9d5f-2c8b7a1e6f40" ChangeDateTime="12/15/2026 12:00:00">
+    <Property Name="ElementName" Value="[dbo].[Student].[FirstName]" />
+    <Property Name="ElementType" Value="SqlSimpleColumn" />
+    <Property Name="ParentElementName" Value="[dbo].[Student]" />
+    <Property Name="ParentElementType" Value="SqlTable" />
+    <Property Name="NewName" Value="GivenName" />
+  </Operation>
+</Operations>

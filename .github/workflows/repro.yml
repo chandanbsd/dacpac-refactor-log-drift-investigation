@@ -1,0 +1,158 @@
+name: Reproduce refactorlog drift false positive
+
+# The "refactorlog" jobs are expected to FAIL while the bug exists: their failing step is
+# "Publish v2" and its log shows "Database has drifted from its registered data-tier
+# application" while the DriftReport steps before and after it show no drift.
+# The "no-refactorlog" control jobs and the "workaround" jobs are expected to pass.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  DOTNET_NOLOGO: "true"
+  DOTNET_CLI_TELEMETRY_OPTOUT: "true"
+
+jobs:
+  repro:
+    name: ${{ matrix.target }} / ${{ matrix.scenario }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [azuresql, sqlserver2022, sqlserver2025]
+        scenario: [refactorlog, no-refactorlog, workaround]
+    env:
+      SQL_SERVICE: ${{ matrix.target }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Restore SqlPackage (version pinned in dotnet-tools.json)
+        run: dotnet tool restore
+
+      - name: Generate an SA password for this run
+        run: |
+          pw="Aa1!$(openssl rand -hex 16)"
+          echo "::add-mask::$pw"
+          echo "MSSQL_SA_PASSWORD=$pw" >> "$GITHUB_ENV"
+
+      - name: Start ${{ matrix.target }} container (docker compose, named volume)
+        run: docker compose --profile "$SQL_SERVICE" up -d --wait "$SQL_SERVICE"
+
+      - name: Run scripts/repro.sh ${{ matrix.scenario }}
+        run: scripts/repro.sh "${{ matrix.scenario }}"
+
+      - name: Container log (on failure)
+        if: failure()
+        run: docker compose --profile "$SQL_SERVICE" logs --tail 200 "$SQL_SERVICE"
+
+      - name: Upload logs and reports
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: repro-${{ matrix.target }}-${{ matrix.scenario }}
+          path: artifacts/${{ matrix.target }}/
+          if-no-files-found: warn
+
+  sqlpackage-versions:
+    name: SqlPackage ${{ matrix.sqlpackage }} / azuresql / refactorlog
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        # 162.1.167 is the first release with the fix for microsoft/DacFx#18; earlier releases
+        # fail with "Unable to read data-tier application registration" before reaching this bug.
+        include:
+          - { sqlpackage: 162.1.167, runtime: 6.0.x }
+          - { sqlpackage: 162.2.111, runtime: 8.0.x }
+          - { sqlpackage: 162.3.566, runtime: 8.0.x }
+          - { sqlpackage: 162.4.92,  runtime: 8.0.x }
+          - { sqlpackage: 162.5.57,  runtime: 8.0.x }
+          - { sqlpackage: 170.0.94,  runtime: 8.0.x }
+          - { sqlpackage: 170.3.93,  runtime: 8.0.x }
+          - { sqlpackage: 170.5.96,  runtime: 8.0.x }
+          - { sqlpackage: 170.6.60,  runtime: 10.0.x }
+    env:
+      SQL_SERVICE: azuresql
+      SQLPACKAGE: ${{ github.workspace }}/.sqlpackage/sqlpackage
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: |
+            ${{ matrix.runtime }}
+            10.0.x
+
+      - name: Install SqlPackage ${{ matrix.sqlpackage }}
+        run: dotnet tool install microsoft.sqlpackage --version "${{ matrix.sqlpackage }}" --tool-path .sqlpackage
+
+      - name: Generate an SA password for this run
+        run: |
+          pw="Aa1!$(openssl rand -hex 16)"
+          echo "::add-mask::$pw"
+          echo "MSSQL_SA_PASSWORD=$pw" >> "$GITHUB_ENV"
+
+      - name: Start azuresql container
+        run: docker compose up -d --wait azuresql
+
+      - name: Run scripts/repro.sh refactorlog
+        run: scripts/repro.sh refactorlog
+
+      - name: Upload logs and reports
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: versions-${{ matrix.sqlpackage }}
+          path: artifacts/azuresql/
+          if-no-files-found: warn
+
+  cases:
+    name: Case matrix / ${{ matrix.target }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [azuresql, sqlserver2022]
+    env:
+      SQL_SERVICE: ${{ matrix.target }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: 10.0.x
+
+      - run: dotnet tool restore
+
+      - name: Generate an SA password for this run
+        run: |
+          pw="Aa1!$(openssl rand -hex 16)"
+          echo "::add-mask::$pw"
+          echo "MSSQL_SA_PASSWORD=$pw" >> "$GITHUB_ENV"
+
+      - name: Start ${{ matrix.target }} container
+        run: docker compose --profile "$SQL_SERVICE" up -d --wait "$SQL_SERVICE"
+
+      - name: Run scripts/cases.sh
+        run: scripts/cases.sh
+
+      - name: Upload logs and reports
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: cases-${{ matrix.target }}
+          path: artifacts/${{ matrix.target }}/
+          if-no-files-found: warn
