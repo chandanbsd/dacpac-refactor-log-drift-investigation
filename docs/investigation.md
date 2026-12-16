@@ -45,7 +45,8 @@ The failed publish changes nothing: the column keeps its old name, the row is in
 | Does any refactorlog operation trigger it? | A rename of an object that is not in the target (H) | No: H passes |
 | Does it persist once the refactor is applied? | Publish v2 with `Block=False`, then publish v2 again with `Block=True` (`scripts/repro.sh workaround`) | No: the second publish succeeds |
 | Do `/Action:Script` or `/Action:DeployReport` fail too? | Same dacpac and options | No: only `/Action:Publish` fails |
-| Is it a recent regression? | SqlPackage 162.1.167 to 170.6.60 (see the README table) | No: every version that can reach this code path fails |
+| Is it a recent regression? | Nine stable SqlPackage releases, 162.1.167 to 170.6.60 (README table) | No: all nine fail. Older releases fail earlier with #18 |
+| Is it specific to Azure SQL Database? | The same repro against SQL Server 2022 and 2025 containers in GitHub Actions | No: same failure on all three engines |
 
 ## 3. Where the error comes from
 
@@ -98,3 +99,6 @@ behaviour and the evidence. It doesn't propose a patch.
 * Target: `mcr.microsoft.com/mssql/azure-sql-db-server:latest`, `Microsoft SQL Azure (RTM) - 12.0.2000.8`, engine edition 5
 * SQL Server images (`mcr.microsoft.com/mssql/server`) are linux/amd64 only and segfaulted
   under qemu on this Mac, so SQL Server 2022 and 2025 are tested only in GitHub Actions (ubuntu-24.04, x64).
+* GitHub Actions: ubuntu-24.04 x64, SQL Server 2022 `16.0.4335.5` (RTM-CU28-GDR), SQL Server 2025
+  `17.0.5075.4` (RTM-CU11-GDR), Azure SQL Database container `12.0.2000.8`.
+  Run: https://github.com/chandanbsd/dacpac-refactor-log-drift-investigation/actions/runs/49682499830

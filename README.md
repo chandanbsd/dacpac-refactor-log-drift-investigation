@@ -33,8 +33,9 @@ operation in `dbo.__RefactorLog`), because nothing changed the database outside 
 ## What triggers it (case matrix)
 
 Every case starts from a new database where `db/v1` was published with
-`RegisterDataTierApplication=True`. Results observed locally with SqlPackage 170.6.60 against
-the Azure SQL Database container. `scripts/cases.sh` produces this table, and CI runs it too.
+`RegisterDataTierApplication=True`. SqlPackage 170.6.60; the results are identical on the Azure
+SQL Database container (locally and in CI) and on SQL Server 2022 (CI). `scripts/cases.sh`
+produces this table.
 
 | Case | Step 4 publishes | Register | Block | DriftReport before | Step 4 result |
 |---|---|---|---|---|---|
@@ -70,11 +71,27 @@ Scenario D, Azure SQL Database container:
 
 | SqlPackage | Result |
 |---|---|
-| 161.6374.0, 162.0.52 | fail earlier with `Unable to read data-tier application registration.` ([microsoft/DacFx#18](https://github.com/microsoft/DacFx/issues/18), fixed in 162.1.167), so this scenario can't be reached |
-| 162.5.57, 170.0.94, 170.3.93, 170.5.96, 170.6.60 | ❌ `Database has drifted from its registered data-tier application.` |
+| 161.6374.0, 162.0.52 | fail earlier with `Unable to read data-tier application registration.` ([microsoft/DacFx#18](https://github.com/microsoft/DacFx/issues/18), fixed in 162.1.167), so this scenario can't be reached (local only) |
+| 162.1.167, 162.2.111, 162.3.566, 162.4.92, 162.5.57, 170.0.94, 170.3.93, 170.5.96, 170.6.60 | ❌ `Database has drifted from its registered data-tier application.` (local and CI) |
 
-Releases older than 170.3 target .NET 6/8. Locally they ran on the .NET 10 runtime with
-`DOTNET_ROLL_FORWARD=Major`. The `sqlpackage-versions` CI job installs each one's own runtime.
+In CI, the `sqlpackage-versions` job installs each release's own .NET runtime. Locally, releases
+older than 170.3 ran on the .NET 10 runtime with `DOTNET_ROLL_FORWARD=Major`.
+
+## Evidence from CI
+
+[GitHub Actions run 49682499830](https://github.com/chandanbsd/dacpac-refactor-log-drift-investigation/actions/runs/49682499830), commit `06b6658`:
+
+| Job | Expected | Result |
+|---|---|---|
+| `azuresql / refactorlog` (`12.0.2000.8`) | fail | ❌ REPRODUCED |
+| `sqlserver2022 / refactorlog` (`16.0.4335.5`) | fail | ❌ REPRODUCED |
+| `sqlserver2025 / refactorlog` (`17.0.5075.4`) | fail | ❌ REPRODUCED |
+| `* / no-refactorlog` (all three targets) | pass | ✅ |
+| `* / workaround` (all three targets) | pass | ✅ |
+| `SqlPackage <version> / azuresql / refactorlog` (9 releases) | fail | ❌ REPRODUCED on all 9 |
+| `Case matrix / azuresql`, `Case matrix / sqlserver2022` | table | same table as above on both |
+
+Each job uploads its SqlPackage logs, drift and deploy reports, and the SqlPackage diagnostics log as an artifact.
 
 ## Run it locally
 
